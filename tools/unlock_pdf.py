@@ -5,7 +5,8 @@
 """Save a copy of a password-protected PDF without its password.
 
 You must know the password: this tool does not guess or crack it. It tries no
-password first, then --password, then every PDF_PASSWORD_<NAME> in .env.
+password first, then --password, then each one in PDF_PASSWORD in .env
+(comma-separated, so a password there can't contain a comma).
 The original is never changed; the copy is saved as <name>_unlocked.pdf.
 """
 
@@ -17,7 +18,7 @@ import pikepdf
 from dotenv import dotenv_values
 
 ENV_FILE = Path(__file__).resolve().parent.parent / ".env"
-PREFIX = "PDF_PASSWORD_"
+ENV_KEY = "PDF_PASSWORD"
 SUFFIX = "_unlocked"
 
 
@@ -27,9 +28,9 @@ def load_passwords(given: str | None) -> list[tuple[str, str]]:
     if given:
         passwords.append(("--password", given))
     # interpolate=False keeps a "$" in a password as it is
-    for key, value in dotenv_values(ENV_FILE, interpolate=False, encoding="utf-8").items():
-        if key.startswith(PREFIX) and value:
-            passwords.append((key, value))
+    value = dotenv_values(ENV_FILE, interpolate=False, encoding="utf-8").get(ENV_KEY) or ""
+    entries = [p.strip() for p in value.split(",") if p.strip()]
+    passwords += [(f"{ENV_KEY} #{n}", p) for n, p in enumerate(entries, 1)]
     return passwords
 
 
