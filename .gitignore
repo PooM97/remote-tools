@@ -1,0 +1,16 @@
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+.venv/
+
+# Claude Code local state
+.claude/settings.local.json
+.claude/worktrees/
+
+# Tool output
+output/
+*.log
