@@ -4,11 +4,11 @@
 # ///
 """Restart tmux and the Claude Remote Control server in it, which reconnects MCP servers.
 
-Starts a new Claude in a new tmux session, waits until it shows its claude.ai link,
-and only then removes the old one. If the new one fails, the old one is left alone.
-You get a new conversation; the old ones may be archived in claude.ai/code.
-To get the same conversations back, use --stop-first: it stops the old Claude before
-starting the new one, so nothing is running if the new one fails.
+Stops the old Claude with Ctrl+C, removes its tmux session, then starts a new one.
+The old one must go first: Claude Code allows one Remote Control server per folder.
+To avoid being left with none, it checks that Claude is logged in before stopping
+anything, and tries several times to start the new one.
+`claude remote-control` brings back the conversations the old one was serving.
 Safe to run from inside that tmux session: a detached process does the work and
 writes the result to output/restart_claude.log. Needs tmux (Linux or macOS).
 """
@@ -26,6 +26,7 @@ REPO = Path(__file__).resolve().parent.parent
 LOG = REPO / "output" / "restart_claude.log"
 READY_TEXT = "claude.ai/code"  # in the link Claude shows once it is connected
 READY_TIMEOUT = 60
+RETRY_WAITS = (0, 10, 30, 60, 120)  # seconds to wait before each try
 SHELLS = {"sh", "bash", "zsh", "fish", "dash", "ksh"}
 
 
@@ -34,11 +35,6 @@ def tmux(*args: str, check: bool = False) -> subprocess.CompletedProcess:
     if check and result.returncode:
         sys.exit(f"tmux {args[0]} failed: {result.stderr.strip()}")
     return result
-
-
-def new_name(session: str) -> str:
-    """Name for the new session until the old one is gone."""
-    return f"{session}-new"
 
 
 def list_sessions() -> list[str]:
@@ -77,6 +73,16 @@ def clean_env() -> dict[str, str]:
         venv_bin = str(Path(sys.prefix) / "bin")
         env["PATH"] = os.pathsep.join(p for p in env["PATH"].split(os.pathsep) if p != venv_bin)
     return env
+
+
+def logged_in() -> bool:
+    try:
+        result = subprocess.run(
+            ["claude", "auth", "status"], stdin=subprocess.DEVNULL, capture_output=True, timeout=60
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return result.returncode == 0
 
 
 def print_mcp_status(folder: Path) -> None:
@@ -131,18 +137,15 @@ def restart(args: argparse.Namespace, command: str) -> None:
     existing = list_sessions()
     old = existing if args.all else [s for s in existing if s == args.session]
 
-    if args.stop_first:
-        remove_sessions(old)
-        time.sleep(1)  # a tmux server with no sessions left needs a moment to exit
-        if not start_claude(args.session, args.dir, command):
-            sys.exit(f"FAIL: the old Claude is stopped and the new one did not connect. See tmux session {args.session}.")
-    else:
-        new = new_name(args.session)
-        if not start_claude(new, args.dir, command):
-            tmux("kill-session", "-t", f"={new}")
-            sys.exit("FAIL: removed the new session. The old one was not touched.")
-        remove_sessions(old)
-        tmux("rename-session", "-t", f"={new}", args.session, check=True)
+    remove_sessions(old)
+    for attempt, wait in enumerate(RETRY_WAITS, 1):
+        time.sleep(wait or 1)  # a tmux server with no sessions left needs a moment to exit
+        if start_claude(args.session, args.dir, command):
+            break
+        if attempt == len(RETRY_WAITS):
+            sys.exit(f"FAIL: Claude did not start after {attempt} tries. See tmux session {args.session}.")
+        print(f"Try {attempt} of {len(RETRY_WAITS)} failed; trying again.")
+        remove_sessions([args.session])
     print(f"OK: Claude is running in tmux session {args.session}")
     print_mcp_status(args.dir)
     print("Done")
@@ -154,11 +157,7 @@ def main() -> None:
     parser.add_argument("--name", default="remote-tools", help="Remote Control name (default: remote-tools)")
     parser.add_argument("--dir", type=Path, default=REPO, help="folder to start Claude in (default: this repo)")
     parser.add_argument("--all", action="store_true", help="kill every tmux session, not only --session")
-    parser.add_argument(
-        "--stop-first", action="store_true",
-        help="stop the old Claude before starting the new one, to get the same conversations back",
-    )
-    parser.add_argument("--delay", type=float, default=5, help="seconds to wait before starting (default: 5)")
+    parser.add_argument("--delay", type=float, default=5, help="seconds to wait before stopping (default: 5)")
     parser.add_argument("--yes", action="store_true", help="do it; without this, only show what would happen")
     parser.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
@@ -175,6 +174,9 @@ def main() -> None:
     if not args.session or set(args.session) & set(".:"):
         sys.exit("--session can't be empty or contain '.' or ':'. Nothing was stopped.")
 
+    if not args.worker and not logged_in():
+        sys.exit("Claude is not logged in, so a new one could not start. Run `claude auth login`. Nothing was stopped.")
+
     command = shlex.join(["claude", "remote-control", "--name", args.name])
     if sys.platform == "darwin":
         command = f"caffeinate -i {command}"  # keep the Mac awake, as in the README
@@ -184,9 +186,6 @@ def main() -> None:
         return
 
     sessions = list_sessions()
-    if not args.stop_first and new_name(args.session) in sessions:
-        sys.exit(f"tmux session {new_name(args.session)} already exists: a restart is running or was cut short. "
-                 "Check it and remove it first. Nothing was stopped.")
     kill = sessions if args.all else [s for s in sessions if s == args.session]
     keep = [s for s in sessions if s not in kill]
     print(f"Start:  {command}")
@@ -194,7 +193,6 @@ def main() -> None:
     print(f"Remove: {', '.join(kill) or f'nothing ({args.session} is not running)'}")
     if keep:
         print(f"Keep:   {', '.join(keep)}")
-    print("Order:  " + ("remove old, then start new" if args.stop_first else "start new, then remove old if it works"))
     if not args.yes:
         print("Dry run. Add --yes to do it.")
         return
@@ -206,7 +204,7 @@ def main() -> None:
             [sys.executable, "-u", str(Path(__file__).resolve()), *sys.argv[1:], "--worker"],
             stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True, env=clean_env(),
         )
-    print(f"Restarting in {args.delay:g}s. It can take a minute or two.")
+    print(f"Restarting in {args.delay:g}s. Claude will be offline for about a minute.")
     print(f"Result: {LOG}")
 
 

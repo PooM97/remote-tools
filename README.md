@@ -22,7 +22,7 @@ Use tmux so the session survives after you leave SSH.
 
 To return to it, run `tmux attach -t rc`. To stop it, run `tmux kill-session -t rc`.
 
-To restart it, for example when an MCP server has disconnected, run `uv run tools/restart_claude.py --yes` or ask Claude to. It starts a new Claude, which reconnects the MCP servers, and removes the old tmux session `rc` only once the new one works. Then open the new `remote-tools` session. To get your old conversations back instead, add `--stop-first`; if Claude then fails to start, nothing is left running.
+To restart it, for example when an MCP server has disconnected, run `uv run tools/restart_claude.py --yes` or ask Claude to. It replaces tmux session `rc` and the Claude in it, which reconnects the MCP servers and brings your conversations back. Claude is offline for about a minute. The result is in `output/restart_claude.log`.
 
 On macOS, start Remote Control with `caffeinate -i claude remote-control --name remote-tools` so the Mac does not go to sleep when idle. Closing a MacBook's lid can still put it to sleep.
 
